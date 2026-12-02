@@ -7,6 +7,7 @@ param([int]$Port = 8123)
 $dir = $PSScriptRoot
 $tests = @(
   'test_mount_calib.js',
+  'test_pose_zero.js',
   'test_gps_smooth.js',
   'test_accel_zero.js',
   'test_relay1.js',

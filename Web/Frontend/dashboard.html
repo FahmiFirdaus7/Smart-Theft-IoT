@@ -281,9 +281,11 @@ button:focus-visible,a:focus-visible{outline:2px solid var(--brand);outline-offs
         <section class="tiles" id="tiles"></section>
         <section class="chips" id="chips"></section>
         <section id="calBox" hidden>
-          <div class="evh"><p class="lab" style="margin:0">Kalibrasi akselerometer</p><span class="lab" id="calVal" style="margin:0">—</span></div>
+          <div class="evh"><p class="lab" style="margin:0">Kalibrasi alat</p><span class="lab" id="calVal" style="margin:0">—</span></div>
           <div class="actions"><button class="btn" id="calZero" type="button">Kalibrasi nol</button></div>
           <p class="hint">Simpan pembacaan diam sekarang sebagai titik 0 m/s². Tile "Gerakan" menampilkan selisih terhadap titik itu — saat kendaraan diam jadi 0,00 m/s². Baseline juga ikut menyesuaikan sendiri perlahan selama tidak ada getaran.</p>
+          <div class="actions" style="margin-top:10px"><button class="btn" id="poseZero" type="button">Set posisi datar</button><span class="lab" id="poseZeroVal" style="margin:0">—</span></div>
+          <p class="hint">Tekan saat kendaraan berada di posisi normal sesuai penempatan alat — orientasi sekarang disimpan jadi acuan 0° (datar), sehingga tampilan posisi tidak ikut miring karena pemasangan alat. Berlaku sampai disetel ulang.</p>
         </section>
       </div>
 
@@ -558,6 +560,8 @@ function render() {
   $('posePitch').textContent = Number.isFinite(pPitch) ? n1(pPitch, 1) + '°' : '—';
   $('poseRoll').textContent = Number.isFinite(pRoll) ? n1(pRoll, 1) + '°' : '—';
   $('poseVib').textContent = mo.available === false ? 'N/A' : (mo.detected ? 'Terdeteksi' : 'Diam');
+  $('poseZeroVal').textContent = S.cmd && Number.isFinite(S.cmd.mount_pitch_deg)
+    ? 'acuan: disetel manual' : 'acuan: default';
   // Avatar default = gambar motor; blur HANYA saat offline.
   var pose3d = $('avatar3d');
   var live3d = !!window.SGAvatar3D;
@@ -1159,6 +1163,9 @@ $('relayActions').onclick = function (e) {
 };
 $('calZero').onclick = function () {
   act('/motion/zero', 'POST', null, 'Kalibrasi nol tersimpan — saat diam, Gerakan membaca 0,00 m/s².');
+};
+$('poseZero').onclick = function () {
+  act('/pose/zero', 'POST', null, 'Posisi datar disimpan — orientasi sekarang jadi acuan 0°.');
 };
 $('more').onclick = function () {
   if (DEMO || !S.next) return;

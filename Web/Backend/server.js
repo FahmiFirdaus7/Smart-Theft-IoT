@@ -137,6 +137,7 @@ function initDb() {
     CREATE TABLE IF NOT EXISTS device_commands(
         device_id TEXT PRIMARY KEY, relay1 INTEGER NOT NULL DEFAULT 0, relay2 INTEGER NOT NULL DEFAULT 0,
         relay1_manual INTEGER NOT NULL DEFAULT 0, accel_baseline REAL,
+        mount_pitch_deg REAL, mount_roll_deg REAL,
         mode TEXT NOT NULL DEFAULT 'overwatch', geofence_radius_m REAL NOT NULL DEFAULT 30,
         shock_threshold REAL NOT NULL DEFAULT 15, home_valid INTEGER NOT NULL DEFAULT 0,
         home_lat REAL NOT NULL DEFAULT 0, home_lng REAL NOT NULL DEFAULT 0,
@@ -158,6 +159,14 @@ function initDb() {
   }
   if (!cmdCols.includes('accel_baseline')) {
     db.exec('ALTER TABLE device_commands ADD COLUMN accel_baseline REAL');
+  }
+  // mount_pitch_deg / mount_roll_deg = offset kalibrasi mounting per perangkat
+  // (tombol "Set posisi datar"). NULL = masih memakai default .env.
+  if (!cmdCols.includes('mount_pitch_deg')) {
+    db.exec('ALTER TABLE device_commands ADD COLUMN mount_pitch_deg REAL');
+  }
+  if (!cmdCols.includes('mount_roll_deg')) {
+    db.exec('ALTER TABLE device_commands ADD COLUMN mount_roll_deg REAL');
   }
 }
 
@@ -562,6 +571,9 @@ function getCommand(deviceId) {
     mode: r.mode, geofence_radius_m: r.geofence_radius_m, shock_threshold: r.shock_threshold,
     home_valid: Boolean(r.home_valid), home_lat: r.home_lat, home_lng: r.home_lng,
     accel_baseline: r.accel_baseline ?? null,
+    // Offset kalibrasi mounting (null = default .env) — tombol "Set posisi datar".
+    mount_pitch_deg: r.mount_pitch_deg ?? null,
+    mount_roll_deg: r.mount_roll_deg ?? null,
   };
 }
 
@@ -881,6 +893,84 @@ app.post(`${API}/devices/:device_id/motion/zero`, (req, res) => {
   return res.json(ok({ device_id: deviceId, accel_baseline: total }));
 });
 
+// Set posisi datar (kalibrasi mounting dari web): jadikan orientasi TERAKHIR sebagai
+// acuan 0° (tombol "Set posisi datar" di panel Posisi Kendaraan). Dipakai saat alat
+// terpasang miring — sekali tekan, posisi kendaraan sekarang dianggap "datar"
+// (pitch/roll 0°, avatar 3D tegak) dan berlaku sampai disetel ulang. Tersimpan per
+// perangkat, langsung berlaku tanpa restart server.
+// DELETE mengembalikan ke offset default (.env MPU_MOUNT_PITCH / MPU_MOUNT_ROLL).
+app.post(`${API}/devices/:device_id/pose/zero`, (req, res) => {
+  const deviceId = req.params.device_id;
+  knownDevice(deviceId);
+  const p = getPayload(deviceId) || {};
+  const mo = p.motion || {};
+  const cmd = getCommand(deviceId);
+  // Sudut mentah: baca field raw tersimpan; laporan lama (sebelum field raw ada)
+  // dipulihkan dari nilai terkalibrasi + offset yang berlaku (raw ≈ offset + arah × nilai).
+  let rawPitch = Number.isFinite(mo.pitch_raw_deg) ? mo.pitch_raw_deg : null;
+  let rawRoll = Number.isFinite(mo.roll_raw_deg) ? mo.roll_raw_deg : null;
+  if (rawPitch === null && Number.isFinite(mo.pitch_deg)) {
+    const m = Number.isFinite(cmd.mount_pitch_deg) ? cmd.mount_pitch_deg : MOUNT_PITCH_DEG;
+    rawPitch = wrapDeg(m + MOUNT_PITCH_SIGN * mo.pitch_deg);
+  }
+  if (rawRoll === null && Number.isFinite(mo.roll_deg)) {
+    const m = Number.isFinite(cmd.mount_roll_deg) ? cmd.mount_roll_deg : MOUNT_ROLL_DEG;
+    rawRoll = wrapDeg(m + MOUNT_ROLL_SIGN * mo.roll_deg);
+  }
+  if (rawPitch === null || rawRoll === null) {
+    throw new ApiError(409, 'Belum ada pembacaan orientasi MPU — coba lagi setelah laporan berikutnya');
+  }
+  db.prepare('UPDATE device_commands SET mount_pitch_deg=?, mount_roll_deg=?, updated_at=? WHERE device_id=?')
+    .run(rawPitch, rawRoll, nowIso(), deviceId);
+  const stamped = restampPose(deviceId, rawPitch, rawRoll, rawPitch, rawRoll);
+  return res.json(ok({
+    device_id: deviceId,
+    mount_pitch_deg: Math.round(rawPitch * 100) / 100,
+    mount_roll_deg: Math.round(rawRoll * 100) / 100,
+    pitch_deg: stamped ? stamped.pitch : 0,
+    roll_deg: stamped ? stamped.roll : 0,
+  }));
+});
+
+app.delete(`${API}/devices/:device_id/pose/zero`, (req, res) => {
+  const deviceId = req.params.device_id;
+  knownDevice(deviceId);
+  const p = getPayload(deviceId) || {};
+  const mo = p.motion || {};
+  getCommand(deviceId);
+  db.prepare('UPDATE device_commands SET mount_pitch_deg=NULL, mount_roll_deg=NULL, updated_at=? WHERE device_id=?')
+    .run(nowIso(), deviceId);
+  // Payload tersimpan ikut dihitung ulang bila sudut mentahnya tersedia; kalau
+  // tidak, laporan berikutnya otomatis memakai offset default lagi.
+  const stamped = Number.isFinite(mo.pitch_raw_deg) && Number.isFinite(mo.roll_raw_deg)
+    ? restampPose(deviceId, mo.pitch_raw_deg, mo.roll_raw_deg, MOUNT_PITCH_DEG, MOUNT_ROLL_DEG)
+    : null;
+  return res.json(ok({
+    device_id: deviceId,
+    mount_pitch_deg: null,
+    mount_roll_deg: null,
+    pitch_deg: stamped ? stamped.pitch : null,
+    roll_deg: stamped ? stamped.roll : null,
+  }));
+});
+
+/** Hitung ulang orientasi pada payload tersimpan setelah offset mounting berubah,
+ *  supaya panel Posisi Kendaraan langsung menampilkan hasilnya tanpa menunggu
+ *  laporan berikutnya. Mengembalikan ringkasan sudut baru atau null bila tidak ada data. */
+function restampPose(deviceId, rawPitch, rawRoll, mountP, mountR) {
+  const r = db.prepare('SELECT payload FROM status WHERE device_id=?').get(deviceId);
+  if (!r) return null;
+  const p = JSON.parse(r.payload);
+  const mo = p.motion || {};
+  mo.pitch_raw_deg = Math.round(rawPitch * 10) / 10;
+  mo.roll_raw_deg = Math.round(rawRoll * 10) / 10;
+  mo.pitch_deg = calibPitch(rawPitch, mountP);
+  mo.roll_deg = calibRoll(rawRoll, mountR);
+  p.motion = mo;
+  db.prepare('UPDATE status SET payload=? WHERE device_id=?').run(JSON.stringify(p), deviceId);
+  return { pitch: mo.pitch_deg, roll: mo.roll_deg };
+}
+
 app.get(`${API}/devices/:device_id/events`, (req, res) => {
   const deviceId = req.params.device_id;
   knownDevice(deviceId);
@@ -1108,8 +1198,10 @@ function smoothGps(deviceId, lat, lng, speedKmh) {
 // Offset di bawah mengubah sudut mentah firmware menjadi orientasi kendaraan:
 //   tegak (default) = 0° · hidung naik = pitch positif · miring kanan = roll positif.
 // Nilai mentahnya tetap dipakai apa adanya untuk deteksi getaran.
-// Bila papan dipasang ulang, ubah konstanta ini atau set di .env
-// (MPU_MOUNT_PITCH / MPU_MOUNT_ROLL) lalu restart server.
+// Bila papan dipasang ulang, setel ulang lewat tombol "Set posisi datar" di
+// dashboard (POST /pose/zero) — offset tersimpan per perangkat dan langsung
+// berlaku tanpa restart. Nilai default di bawah (atau .env MPU_MOUNT_PITCH /
+// MPU_MOUNT_ROLL) tetap dipakai sebelum tombol itu ditekan.
 function numEnv(key, dflt) {
   const raw = process.env[key];
   const v = Number(raw);
@@ -1134,13 +1226,17 @@ const ACCEL_DEADBAND_MPS2 = numEnv('MPU_ACCEL_DEADBAND', 0.1);
 function wrapDeg(d) {
   return (((d + 180) % 360) + 360) % 360 - 180;
 }
-/** Sudut mentah firmware -> orientasi kendaraan (dibulatkan 1 desimal). */
-function calibPitch(raw) {
-  return Math.round(MOUNT_PITCH_SIGN * (raw - MOUNT_PITCH_DEG) * 10) / 10;
+/** Sudut mentah firmware -> orientasi kendaraan (dibulatkan 1 desimal).
+ *  `mountDeg` = offset kalibrasi mounting per perangkat (tombol "Set posisi datar"
+ *  di dashboard); bila belum pernah disetel (null), pakai konstanta default di atas. */
+function calibPitch(raw, mountDeg) {
+  const m = Number.isFinite(mountDeg) ? mountDeg : MOUNT_PITCH_DEG;
+  return Math.round(MOUNT_PITCH_SIGN * (raw - m) * 10) / 10;
 }
 // wrap dulu (lewat ±180 tidak boleh jadi lompatan ~360°), baru dibalik arahnya.
-function calibRoll(raw) {
-  return Math.round(MOUNT_ROLL_SIGN * wrapDeg(raw - MOUNT_ROLL_DEG) * 10) / 10;
+function calibRoll(raw, mountDeg) {
+  const m = Number.isFinite(mountDeg) ? mountDeg : MOUNT_ROLL_DEG;
+  return Math.round(MOUNT_ROLL_SIGN * wrapDeg(raw - m) * 10) / 10;
 }
 
 /** Payload legacy (JSON datar dari firmware) -> bentuk Bagian 7.2. */
@@ -1156,17 +1252,22 @@ function buildLegacyPayload(deviceId, body, cmd, prev, now, nowMs) {
   const baseline = nextAccelBaseline(cmd.accel_baseline, mag, body.mpu_vibration === true, mpuOk);
   // Orientasi kendaraan (derajat): pakai mpu_pitch/mpu_roll dari firmware (v5.3.0),
   // fallback hitung dari akselerometer per-sumbu. Dipakai avatar 3D di dashboard.
-  // Keduanya lewat kalibrasi mounting di atas supaya posisi tegak = 0°.
-  let pitchDeg = null, rollDeg = null;
+  // Keduanya lewat kalibrasi mounting di atas supaya posisi tegak = 0°. Sudut mentah
+  // ikut disimpan (pitch_raw_deg/roll_raw_deg) — dipakai tombol "Set posisi datar".
+  let pitchDeg = null, rollDeg = null, rawPitch = null, rawRoll = null;
   if (mpuOk) {
     if (Number.isFinite(body.mpu_pitch) && Number.isFinite(body.mpu_roll)) {
-      pitchDeg = calibPitch(body.mpu_pitch);
-      rollDeg = calibRoll(body.mpu_roll);
+      rawPitch = body.mpu_pitch;
+      rawRoll = body.mpu_roll;
     } else if (Number.isFinite(body.mpu_ax) && Number.isFinite(body.mpu_ay) && Number.isFinite(body.mpu_az)) {
       const radToDeg = 180 / Math.PI;
-      pitchDeg = calibPitch(Math.atan2(body.mpu_ax, Math.sqrt(body.mpu_ay ** 2 + body.mpu_az ** 2)) * radToDeg);
-      rollDeg = calibRoll(Math.atan2(body.mpu_ay, body.mpu_az) * radToDeg);
+      rawPitch = Math.atan2(body.mpu_ax, Math.sqrt(body.mpu_ay ** 2 + body.mpu_az ** 2)) * radToDeg;
+      rawRoll = Math.atan2(body.mpu_ay, body.mpu_az) * radToDeg;
     }
+  }
+  if (rawPitch !== null) {
+    pitchDeg = calibPitch(rawPitch, cmd.mount_pitch_deg);
+    rollDeg = calibRoll(rawRoll, cmd.mount_roll_deg);
   }
   const soc = measured ? Math.max(0, Math.min(100, Math.round((body.battery_v - 3.3) / (4.2 - 3.3) * 100))) : null;
 
@@ -1259,6 +1360,8 @@ function buildLegacyPayload(deviceId, body, cmd, prev, now, nowMs) {
       accel_total: mpuOk ? Math.round(mag * 100) / 100 : null,
       pitch_deg: pitchDeg,
       roll_deg: rollDeg,
+      pitch_raw_deg: rawPitch === null ? null : Math.round(rawPitch * 10) / 10,
+      roll_raw_deg: rawRoll === null ? null : Math.round(rawRoll * 10) / 10,
       updated_at: now,
     },
     battery: {

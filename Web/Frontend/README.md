@@ -16,7 +16,12 @@ atau build step. Peta memakai Leaflet dari CDN.
 ## Tab dashboard
 - **Status** — kondisi kendaraan, mode, baterai, GPS, jarak ke zona, tombol admin, dan
   kartu **Posisi Kendaraan**: motor 3D yang memproyeksikan orientasi live (`motion.pitch_deg`/`roll_deg`
-  dari backend, fallback `mpu_ax/ay/az`) + pembacaan pitch/roll/getaran. Warna LED modul & cincin
+  dari backend, fallback `mpu_ax/ay/az`) + pembacaan pitch/roll/getaran. Tombol
+  **"Set posisi datar"** (di kotak **Kalibrasi alat**, bersama tombol "Kalibrasi nol")
+  menjadikan orientasi sekarang acuan 0° (kalibrasi mounting) —
+  dipakai saat alat terpasang miring, sekali tekan tampilan posisi tidak ikut miring
+  lagi; offset tersimpan per perangkat di server dan langsung berlaku tanpa restart.
+  Warna LED modul & cincin
   lantai mengikuti tone status. **Avatar default** berupa gambar motor (`motor-default.png`) tampil
   langsung saat 3D belum siap atau three.js gagal dimuat (chip "3D tidak tersedia"); **saat perangkat
   offline avatar di-blur** + label "Offline — tampilan terakhir".

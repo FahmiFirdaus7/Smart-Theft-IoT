@@ -156,6 +156,8 @@ legacy di bawah adalah pengecualian (JSON polos, karena firmware membacanya lang
 | `GET`/`PUT /api/v1/devices/{id}/command` | Baca/ubah mode, relay, geofence, dsb. |
 | `POST /api/v1/devices/{id}/alarm/reset` | Lepas kunci alarm |
 | `POST /api/v1/devices/{id}/home/current` | Jadikan posisi terkini sebagai titik awal |
+| `POST /api/v1/devices/{id}/motion/zero` | Kalibrasi nol akselerometer (tombol "Kalibrasi nol") |
+| `POST`/`DELETE /api/v1/devices/{id}/pose/zero` | Set posisi datar / kembalikan offset mounting default (tombol "Set posisi datar") |
 | `GET /api/v1/devices/{id}/zones` | Daftar zona aman (multi-home) |
 | `POST /api/v1/devices/{id}/zones` | Tambah zona `{name, lat, lng, radius_m}` |
 | `PATCH /api/v1/devices/{id}/zones/{zone_id}` | Ubah zona / aktif-nonaktif |
